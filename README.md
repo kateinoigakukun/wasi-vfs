@@ -105,6 +105,21 @@ $ wasmtime run getline.packed.wasm -- /hello.txt
 Hello
 ```
 
+### Excluding files from a package
+
+Use `--exclude` to skip files or directories when packing. For example, to
+omit host shared libraries at any depth and a top-level cache directory:
+
+```console
+$ wasi-vfs pack app.wasm --dir ./bundle::/bundle --exclude '**/*.so' --exclude cache -o packed.wasm
+```
+
+Quote globs to prevent shell expansion. Each pattern matches paths relative
+to each mapped host directory. `*` matches within one path component and
+`**` matches zero or more directories. Matching a directory skips its entire
+subtree. With exclusions, the CLI copies the remaining files to a temporary
+directory before packing, leaving the original files unchanged.
+
 ## Testing
 
 ### Unit tests

@@ -1,6 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use glob::{MatchOptions, Pattern};
 use structopt::StructOpt;
 mod module_link;
 
@@ -45,6 +46,10 @@ pub enum App {
         #[structopt(long = "dir", value_name = "HOST_DIR::GUEST_DIR", parse(try_from_str = parse_dirs))]
         dirs: Vec<(PathBuf, String)>,
 
+        /// Skip paths matching a glob relative to each host directory. May be repeated.
+        #[structopt(long, value_name = "GLOB")]
+        exclude: Vec<Pattern>,
+
         /// The file path to write the output Wasm module to.
         #[structopt(long, short, parse(from_os_str))]
         output: PathBuf,
@@ -62,6 +67,7 @@ impl App {
                 input,
                 map_dirs,
                 dirs,
+                exclude,
                 output,
             } => {
                 let wasm_bytes = std::fs::read(&input)?;
@@ -74,12 +80,55 @@ impl App {
                 let mut map_dirs = map_dirs;
                 map_dirs.extend(dirs.into_iter().map(|(a, b)| (b, a)));
 
-                let output_bytes = pack(&wasm_bytes, map_dirs)?;
+                let output_bytes = if exclude.is_empty() {
+                    pack(&wasm_bytes, map_dirs)?
+                } else {
+                    // Filter on the host so existing Wasm modules can use --exclude.
+                    let staging = tempfile::tempdir()?;
+                    let root = staging.path().canonicalize()?;
+                    for (index, (_, host)) in map_dirs.iter_mut().enumerate() {
+                        let dest = root.join(index.to_string());
+                        copy_filtered(&host.canonicalize()?, &dest, &root, Path::new(""), &exclude)
+                            .with_context(|| format!("filtering {}", host.display()))?;
+                        *host = dest;
+                    }
+                    pack(&wasm_bytes, map_dirs)?
+                };
                 std::fs::write(output, output_bytes)?;
             }
         }
         Ok(())
     }
+}
+
+fn copy_filtered(
+    source: &Path,
+    dest: &Path,
+    staging: &Path,
+    relative: &Path,
+    exclude: &[Pattern],
+) -> Result<()> {
+    let options = MatchOptions {
+        require_literal_separator: true,
+        ..MatchOptions::new()
+    };
+    std::fs::create_dir(dest.join(relative))?;
+    for entry in std::fs::read_dir(source.join(relative))? {
+        let entry = entry?;
+        let path = relative.join(entry.file_name());
+        // The system temp directory may be inside a mapped directory.
+        if entry.path() == staging || exclude.iter().any(|p| p.matches_path_with(&path, options)) {
+            continue;
+        }
+        // Match the guest packer's handling of symlinks and special files.
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_filtered(source, dest, staging, &path, exclude)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), dest.join(path))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn pack(wasm_bytes: &[u8], map_dirs: Vec<(String, PathBuf)>) -> Result<Vec<u8>> {

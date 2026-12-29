@@ -8,6 +8,8 @@ name = "wasi-vfs"
 
 [dependencies]
 anyhow = "1.0.40"
+glob = "0.3"
+tempfile = "3"
 structopt = "0.3.21"
 tokio = { version = "1", features = ["rt"] }
 wasm-encoder = "0.243.0"
